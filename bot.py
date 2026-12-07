@@ -138,9 +138,26 @@ def scrape():
         page.locator(EMAIL_SELECTOR).first.fill(os.environ["STEADFAST_EMAIL"])
         page.locator(PASSWORD_SELECTOR).first.fill(os.environ["STEADFAST_PASSWORD"])
         page.locator(SUBMIT_SELECTOR).first.click()
+        try:
+            page.wait_for_url(lambda u: "login" not in u, timeout=20000)
+        except Exception:
+            pass
         page.wait_for_load_state("networkidle")
         if page.locator(PASSWORD_SELECTOR).count() > 0:
-            raise RuntimeError("লগইন হয়নি (পাসওয়ার্ড ভুল, নাকি ক্যাপচা/OTP আছে?)")
+            hint = ""
+            try:
+                msgs = page.locator(
+                    ".alert, .invalid-feedback, .text-danger, [role=alert]"
+                ).all_inner_texts()
+                hint = " | ".join(m.strip() for m in msgs if m.strip())[:200]
+            except Exception:
+                pass
+            has_captcha = page.locator(
+                "iframe[src*=captcha], iframe[src*=recaptcha], .g-recaptcha, .cf-turnstile"
+            ).count() > 0
+            raise RuntimeError(
+                f"লগইন হয়নি। URL: {page.url} | ক্যাপচা: {'আছে' if has_captcha else 'নেই'} | মেসেজ: {hint or 'নেই'}"
+            )
 
         page.goto(PENDING_URL)
         page.wait_for_load_state("networkidle")
