@@ -21,7 +21,7 @@ import requests
 # ----------------------------------------------------------------- settings
 LOGIN_URL = "https://steadfast.com.bd/login"
 # TODO: put the exact URL of your PENDING parcel list page here
-PENDING_URL = "https://steadfast.com.bd/user/consignment/status/pending"
+PENDING_URL = "https://steadfast.com.bd/user/consignment/list"
 MIN_AGE_DAYS = 2          # pending on 8th -> skip 9th -> list from 10th
 MAX_PAGES = 30
 TRIGGER_WORDS = {"hi", "hello", "hey", "হাই", "হ্যালো"}
@@ -34,8 +34,9 @@ EMAIL_SELECTOR = (
 )
 PASSWORD_SELECTOR = "input[type=password]"
 SUBMIT_SELECTOR = "button[type=submit], input[type=submit]"
+# disabled Next buttons (aria-disabled=true) are excluded here
 NEXT_SELECTOR = (
-    "a[rel=next], li.next:not(.disabled) a, "
+    "a[rel=next]:not([aria-disabled=true]), li.next:not(.disabled) a, "
     ".paginate_button.next:not(.disabled), a.page-link:has-text('Next')"
 )
 
@@ -120,67 +121,6 @@ def find_columns(headers):
     return cols
 
 
-# ----------------------------------------------------------------- login
-def send_photo(png_bytes, caption=""):
-    requests.post(
-        f"{API}/sendPhoto",
-        data={"chat_id": TG_CHAT_ID, "caption": caption[:900]},
-        files={"photo": ("screen.png", png_bytes, "image/png")},
-        timeout=60,
-    )
-
-
-def login(page):
-    """Log in to the Steadfast panel. On failure, tell Telegram exactly why."""
-    email = os.environ["STEADFAST_EMAIL"].strip()
-    password = os.environ["STEADFAST_PASSWORD"].strip()
-
-    page.goto(LOGIN_URL, wait_until="domcontentloaded")
-    page.wait_for_selector(PASSWORD_SELECTOR, state="visible")
-
-    # work only inside the form that holds the password box
-    form = page.locator(f"form:has({PASSWORD_SELECTOR})").first
-    user_box = form.locator(
-        "input:not([type=password]):not([type=hidden]):not([type=checkbox])"
-        ":not([type=radio]):not([type=submit]):not([type=button])"
-    ).first
-    user_box.click()
-    user_box.fill(email)
-    pw_box = form.locator(PASSWORD_SELECTOR).first
-    pw_box.click()
-    pw_box.fill(password)
-
-    form.locator(
-        "button[type=submit], input[type=submit], button:has-text('Sign in')"
-    ).first.click()
-
-    try:
-        page.wait_for_function(
-            "() => !location.pathname.startsWith('/login')", timeout=25000
-        )
-        page.wait_for_load_state("domcontentloaded")
-        return
-    except Exception:
-        pass
-
-    # ---- failed: collect a reason and a screenshot (login page only, no customer data)
-    msgs = page.locator(
-        ".alert, .error, .invalid-feedback, [role=alert], .text-danger, "
-        ".text-red-500, .text-red-600, .toast, .swal2-popup"
-    ).all_inner_texts()
-    reason = " | ".join(m.strip() for m in msgs if m.strip())[:400]
-    body = page.inner_text("body")[:300].replace("\n", " ")
-    try:
-        send_photo(page.screenshot(), "লগইনের পর পেজের অবস্থা")
-    except Exception:
-        pass
-    raise RuntimeError(
-        "লগইন হয়নি। সাইটের বার্তা: "
-        + (reason or "কিছু পাওয়া যায়নি")
-        + f" || URL: {page.url} || পেজ: {body}"
-    )
-
-
 # ----------------------------------------------------------------- scraping
 def scrape():
     from playwright.sync_api import sync_playwright
@@ -191,18 +131,16 @@ def scrape():
 
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        context = browser.new_context(
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-            ),
-            viewport={"width": 1366, "height": 900},
-            locale="en-US",
-        )
-        page = context.new_page()
+        page = browser.new_context().new_page()
         page.set_default_timeout(30000)
 
-        login(page)
+        page.goto(LOGIN_URL)
+        page.locator(EMAIL_SELECTOR).first.fill(os.environ["STEADFAST_EMAIL"])
+        page.locator(PASSWORD_SELECTOR).first.fill(os.environ["STEADFAST_PASSWORD"])
+        page.locator(SUBMIT_SELECTOR).first.click()
+        page.wait_for_load_state("networkidle")
+        if page.locator(PASSWORD_SELECTOR).count() > 0:
+            raise RuntimeError("লগইন হয়নি (পাসওয়ার্ড ভুল, নাকি ক্যাপচা/OTP আছে?)")
 
         page.goto(PENDING_URL)
         page.wait_for_load_state("networkidle")
@@ -240,7 +178,16 @@ def scrape():
             nxt = page.locator(NEXT_SELECTOR)
             if nxt.count() == 0:
                 break
-            nxt.first.click()
+            btn = nxt.first
+            # শেষ পেজে বাটন থাকে কিন্তু disabled থাকে
+            if (
+                btn.get_attribute("aria-disabled") == "true"
+                or not btn.is_enabled()
+                or "disabled" in (btn.get_attribute("class") or "")
+                or "disabled" in (btn.locator("xpath=..").get_attribute("class") or "")
+            ):
+                break
+            btn.click(timeout=5000)
             page.wait_for_load_state("networkidle")
 
         browser.close()
