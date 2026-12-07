@@ -1,0 +1,44 @@
+name: steadfast-report
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # every 5 minutes: only checks Telegram for "hi"
+  workflow_dispatch:         # manual run from the Actions tab (forces a report)
+
+concurrency:
+  group: steadfast
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      STEADFAST_EMAIL: ${{ secrets.STEADFAST_EMAIL }}
+      STEADFAST_PASSWORD: ${{ secrets.STEADFAST_PASSWORD }}
+      TG_TOKEN: ${{ secrets.TG_TOKEN }}
+      TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+      FORCE: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install requests
+        run: pip install requests
+
+      - name: Check for "hi" on Telegram
+        id: check
+        run: python bot.py check
+
+      - name: Install browser (only when needed)
+        if: steps.check.outputs.has_request == 'true'
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+
+      - name: Build and send report
+        if: steps.check.outputs.has_request == 'true'
+        run: python bot.py report
