@@ -1,0 +1,301 @@
+"""Steadfast pending parcel report. Shudhu pore, panel-e kichu bodlay na."""
+import os
+import re
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+HERE = Path(__file__).resolve().parent
+PROFILE = HERE / "browser_profile"
+LOGIN = HERE / "login.txt"
+URL = "https://steadfast.com.bd/user/consignment/status/pending"
+DATE = re.compile(r"\d{1,2} [A-Z][a-z]{2} \d{4}, \d{1,2}:\d{2} [AP]M")
+
+
+def parse(text):
+    """Page-er lekha theke {id: parcel} ber kore."""
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    starts = [i for i, l in enumerate(lines) if re.fullmatch(r"#\d{6,}", l)]
+    parcels = {}
+    for n, i in enumerate(starts):
+        end = starts[n + 1] if n + 1 < len(starts) else len(lines)
+        block = lines[i + 1:min(end, i + 12)]
+        joined = "\n".join(block)
+        status = re.search(r"\b(Unassigned|Assigned)\b", joined)
+        date = DATE.search(joined)
+        if not (status and date):
+            continue
+        rest = [l for l in block if not re.search(r"Unassigned|Assigned|^•|^●", l)]
+        parcels[lines[i][1:]] = {
+            "status": status.group(1),
+            "name": rest[0] if rest else "",
+            "date": datetime.strptime(date.group(0), "%d %b %Y, %I:%M %p"),
+        }
+    return parcels
+
+
+def total_on_page(text):
+    m = re.search(r"([\d,]+) parcels\b", text)
+    return int(m.group(1).replace(",", "")) if m else None
+
+
+def open_page(page, n):
+    """n number page-e jawar ekekta upay chesta kore."""
+    def number():
+        for role in ("button", "link"):
+            b = page.get_by_role(role, name=str(n), exact=True)
+            if b.count() and b.first.is_visible():
+                b.first.click()
+                return True
+        return False
+
+    def go_box():
+        go = page.get_by_role("button", name="Go", exact=True)
+        if not (go.count() and go.first.is_visible()):
+            return False
+        go.first.locator("xpath=preceding::input[1]").fill(str(n))
+        go.first.click()
+        return True
+
+    def address():
+        page.goto(f"{URL}?page={n}")
+        return True
+
+    for way in (number, go_box, address):
+        yield way
+
+
+def collect(page):
+    """Sob page ghure sob parcel joma kore."""
+    text = page.inner_text("body")
+    found, total = parse(text), total_on_page(text)
+    n = 2
+    while found and total and len(found) < total:
+        before = len(found)
+        for way in open_page(page, n):
+            try:
+                if not way():
+                    continue
+            except Exception as e:  # ek upay fail korle porer-ta
+                print(f"Page {n}: {type(e).__name__}")
+                continue
+            for _ in range(20):  # notun parcel asha porjonto opekkha
+                page.wait_for_timeout(500)
+                found.update(parse(page.inner_text("body")))
+                if len(found) > before:
+                    break
+            if len(found) > before:
+                page.wait_for_timeout(1000)
+                found.update(parse(page.inner_text("body")))
+                break
+        if len(found) == before:
+            break
+        print(f"Page {n}: mot {len(found)} / {total}")
+        n += 1
+    return found, total
+
+
+def login(page):
+    """login.txt theke ekbar-i login chesta kore (vul hole barbar na, account lock hote pare)."""
+    password = page.locator("input[type=password]")
+    if not (LOGIN.exists() and password.count()):
+        return
+    lines = [l.strip() for l in LOGIN.read_text(encoding="utf-8-sig").splitlines() if l.strip()]
+    if len(lines) < 2:
+        print("login.txt-e 2 line lagbe: prothome email/phone, tarpor password")
+        return
+    user = page.locator("input:visible:not([type=password]):not([type=hidden])"
+                        ":not([type=checkbox]):not([type=submit])").first
+    user.fill(lines[0])
+    password.first.fill(lines[1])
+    remember = page.locator("input[type=checkbox]:visible")
+    if remember.count():
+        remember.first.check()
+    password.first.press("Enter")
+    page.wait_for_timeout(6000)
+
+
+# ---------- note / update bishleshon ----------
+STAMP = re.compile(r"(\d{1,2} [A-Z][a-z]{2} \d{4}, \d{1,2}:\d{2} [AP]M)$")
+BN = "ঀ-৿"
+TOMORROW = re.compile(rf"আগাম[ীি]\s?কাল|কালকে|(?<![{BN}])কাল(?![{BN}])|ag[ao]?m[ie]\s?kal|\bkal(k|ke)?\b|tomorrow", re.I)
+DAY_NO = re.compile(r"(\d{1,2})\s*(?:তারিখ|তারিক|tari[kq]h?)", re.I)
+AFTER = re.compile(r"(\d)\s*(?:দিন|din)\s*(?:পর|por)", re.I)
+TODAY = re.compile(rf"আজ|\bajk?e?\b|today", re.I)
+PROBLEMS = [  # (nam, shobdo)
+    ("রিটার্ন / বাতিল", r"রিটার্ন|return|বাতিল|ক্যান্সেল|cancel|নিবে\s?না|নেবে\s?না|ni[bv]e\s?na"),
+    ("পার্শিয়াল", r"পার্শিয়াল|partial|parsial"),
+    ("ফোন ধরছে না / বন্ধ", r"(রিসিভ|রিছিভ|রিচিভ|r[ei](?:c|s|ch|ss)(?:ei|ie|e|i)?v\w*|rcv)\s*(করে\s?না|করেনি|করেন\s?নি|কর[ছচ]ে\s?না|করতে[ঀ-৿]*\s?না|kor[a-z]*\s?na|koreni)"
+     r"|ধর[ঀ-৿]{0,6}\s?না|ধরেনি|\bdh?or[a-z]*\s?na|কেটে\s?দে|kete\s?de|বন্ধ|bondh?o|switch\w* off|not be reached"
+     r"|(কল|ফোন)\s*(ঢুক|যা[চয]|লাগ)[ঀ-৿]*\s?না|\b(call|phone)\s*(dhuk|duk|jac|jay|lag)[a-z]*\s?na"),
+    ("ভুল নাম্বার", r"ভুল\s?(নাম্বার|নম্বর)|(নাম্বার|নম্বর)[^\"]{0,10}ভুল|wrong\s?num|(vul|bhul)\s?n[au]mb|number[^\"]{0,8}(vul|bhul|wrong)"),
+    ("যোগাযোগ হয়নি", r"যোগাযোগ[^\"]{0,10}(না|হয়নি)|contact\s*(ho[a-z]*\s*)?(nai|nay|na\b|hoyni)"),
+    ("মার্চেন্টের আপডেট দরকার", r"(মার্চেন্ট|m[ae]r?ch[ae]nt)[^\"]{0,15}(আপডেট|update)"),
+    ("টাকা নেই", r"(টাকা|tk|taka)\s*(নাই|নেই|nai|ney)"),
+    ("লোকেশনে নেই", r"(লোকেশন|location|বাসায়|basa\w*)[^\"]{0,15}(নাই|নেই|বাহির|বাইর|nai|bahir|baire)"),
+]
+
+
+def updates(text):
+    """'Tracking updates' onsho theke [(shomoy, lekha)], notun age."""
+    body = text.split("Tracking updates", 1)[-1].split("©")[0]
+    events, buf = [], []
+    for line in (l.strip() for l in body.splitlines()):
+        m = STAMP.search(line)
+        if m:
+            events.append((datetime.strptime(m.group(1), "%d %b %Y, %I:%M %p"), " ".join(buf)))
+            buf = []
+        elif line:
+            buf.append(line)
+    return sorted(events, key=lambda e: e[0], reverse=True)
+
+
+def promised(when, note):
+    """Note onujayi kon din delivery hobar kotha (na thakle None)."""
+    day = when.date()
+    m = re.search(r"Rescheduled to (\d{1,2} [A-Z][a-z]{2} \d{4})", note)
+    if m:
+        return datetime.strptime(m.group(1), "%d %b %Y").date()
+    m = DAY_NO.search(note)
+    if m:
+        d = int(m.group(1))
+        year, month = day.year, day.month
+        if d < day.day:  # porer mash
+            year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+        try:
+            return day.replace(year=year, month=month, day=d)
+        except ValueError:
+            return None
+    m = AFTER.search(note)
+    if m:
+        return day + timedelta(days=int(m.group(1)))
+    if TOMORROW.search(note):
+        return day + timedelta(days=1)
+    return day if TODAY.search(note) else None
+
+
+def judge(text, now):
+    """('due', 'warn', 'updated' ba 'problem', bekkha) ferot dey."""
+    today = now.date()
+    events = updates(text)
+    rider = [e for e in events if re.search(r"Rider [Nn]ote|Delivery attempt failed", e[1])]
+    mine = [e for e in events if e[1].startswith("Changes:") and "Note '" in e[1]]
+    if not rider:
+        return "due", "কোনো আপডেট নেই"
+    when, raw = rider[0]
+    quoted = re.search(r'Rider [Nn]ote:\s*"(.*)"', raw)
+    note = quoted.group(1).strip(' "') if quoted else raw
+    labels = [name for name, words in PROBLEMS if re.search(words, raw, re.I)]
+    noted = bool(mine) and mine[0][0] >= when and mine[0][0].date() == today  # ajke amader note
+    target = promised(when, raw)
+    later = target is not None and target > today
+    broken = bool(labels) and (when.date() == today or target is None)
+    if not (broken or later):
+        if target and target < today:
+            note = f"{target:%d %b} দেওয়ার কথা ছিল: {note}"
+        past = [name for name, words in PROBLEMS if any(re.search(words, e[1], re.I) for e in rider)]
+        if not past and any("Delivery attempt failed" in e[1] for e in rider):
+            past = ["ডেলিভারি চেষ্টা ব্যর্থ"]
+        if past:
+            note += f"\n   আগে সমস্যা: {', '.join(past)}"
+        return "warn" if past else "due", note
+    reason = ", ".join(labels) or "পিছিয়েছে"
+    if later:
+        reason += f" (নেবে {target:%d %b})"
+    ours = "দেওয়া হয়েছে" if noted else "দেওয়া হয়নি"
+    return "updated" if noted else "problem", f"সমস্যা: {reason}\n   রাইডার: {note}\n   আমাদের নোট: {ours}"
+
+
+def details(page, parcels):
+    """Protita Assigned parcel-er page khule lekha joma kore."""
+    ids = [i for i, p in parcels.items() if p["status"] == "Assigned"]
+    for n, pid in enumerate(ids, 1):
+        try:
+            page.goto(f"https://steadfast.com.bd/user/consignment/{pid}", timeout=45000)
+            page.get_by_text("Tracking updates").first.wait_for(timeout=20000)
+            page.wait_for_timeout(1000)
+            parcels[pid]["page"] = page.inner_text("body")
+        except Exception as e:
+            print(f"Porte pareni: {type(e).__name__}")
+        print(f"Note pora: {n}/{len(ids)}")
+
+
+def report(parcels, total, now):
+    """Message-er list: assign na howa (din onujayi), ajker delivery, somossa."""
+    keys = ["📦 আজ ডেলিভারি হওয়ার কথা, এখনও হয়নি", "⚠️ বিশেষ নজর দিন",
+            "❌ আপডেট দেওয়া হয়নি", "✅ আপডেট দেওয়া হয়েছে",
+            "নোট পড়া যায়নি (নিজে দেখুন)"]
+    merged = [  # ek message-e jabe: (shirshok, group)
+        ("আজকের ডেলিভারি", keys[0:2]),
+        ("সমস্যা লিস্ট", keys[2:4]),
+    ]
+    groups = {k: [] for k in keys}
+    waiting = {}  # koto din -> assign na howa parcel
+    for pid, p in sorted(parcels.items(), key=lambda kv: kv[1]["date"]):
+        head = f"{p['name']}  #{pid}"
+        if p["status"] != "Assigned":
+            days = int((now - p["date"]).total_seconds() // 86400)
+            if days >= 1:  # 24 ghontar kom hole janano hobe na
+                waiting.setdefault(days, []).append(head)
+        elif "page" not in p:
+            groups[keys[4]].append(head)
+        else:
+            kind, why = judge(p["page"], now)
+            groups[keys[{"due": 0, "warn": 1, "problem": 2, "updated": 3}[kind]]].append(f"{head}\n   {why}")
+
+    out = []
+    if total != len(parcels):
+        out.append(f"সতর্কতা: সব পার্সেল পড়া হয়নি ({len(parcels)} / {total or '?'})")
+
+    def block(title):
+        rows = groups[title]
+        gap = "\n\n" if title in keys[0:4] else "\n"
+        return f"{title}: {len(rows)}টি\n\n" + gap.join(f"{i}. {row}" for i, row in enumerate(rows, 1))
+
+    for days, rows in sorted(waiting.items()):  # proti diner alada message
+        lines = "\n".join(f"{i}. {row}" for i, row in enumerate(rows, 1))
+        out.append(f"{days} দিন (অ্যাসাইন হয়নি): {len(rows)}টি\n\n{lines}")
+    for head, names in merged:
+        parts = [block(k) for k in names if groups[k]]
+        if parts:
+            count = sum(len(groups[k]) for k in names)
+            top = f"{head}: মোট {count}টি"
+            if names == keys[2:4]:  # upore-i hishab
+                top += f"\n✅ আপডেট দেওয়া হয়েছে: {len(groups[keys[3]])}টি\n❌ আপডেট দেওয়া হয়নি: {len(groups[keys[2]])}টি"
+            out.append(top + "\n\n" + "\n\n──────────\n\n".join(parts))
+    if groups[keys[4]]:
+        out.append(block(keys[4]))
+    if not parcels:
+        return out or ["কোনো পেন্ডিং পার্সেল নেই"]
+    return out or ["জানানোর মতো কোনো পার্সেল নেই"]
+
+
+def main():
+    with sync_playwright() as p:
+        ctx = p.chromium.launch_persistent_context(
+            str(PROFILE), headless=False, viewport={"width": 800, "height": 900})
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        page.goto(URL)
+        page.wait_for_timeout(4000)
+        if not parse(page.inner_text("body")):
+            login(page)
+            page.goto(URL)
+            page.wait_for_timeout(4000)
+        if not parse(page.inner_text("body")):
+            input("Login korun (language EN rakhun), tarpor ekhane Enter chapun... ")
+            page.goto(URL)
+            page.wait_for_timeout(4000)
+        parcels, total = collect(page)
+        details(page, parcels)
+        ctx.close()
+
+    path = HERE / "report.txt"
+    path.write_text("\n\n".join(report(parcels, total, datetime.now())), encoding="utf-8-sig")
+    print(f"Hoye geche: {len(parcels)} ti parcel. File: {path}")
+    if hasattr(os, "startfile"):
+        os.startfile(path)  # Notepad-e khulbe
+
+
+if __name__ == "__main__":
+    main()
