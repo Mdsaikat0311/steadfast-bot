@@ -1,0 +1,29 @@
+name: Steadfast report
+
+on:
+  schedule:
+    - cron: "7 4,14 * * *"   # UTC. Bangladesh time: sokal 10:07, raat 8:07
+  workflow_dispatch:          # "Run workflow" button
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TZ: Asia/Dhaka
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install playwright requests
+      - run: python -m playwright install --with-deps chromium
+      - run: xvfb-run -a python cloud_report.py
+        env:
+          STEADFAST_USER: ${{ secrets.STEADFAST_USER }}
+          STEADFAST_PASSWORD: ${{ secrets.STEADFAST_PASSWORD }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
