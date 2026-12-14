@@ -1,0 +1,64 @@
+name: Steadfast report
+
+on:
+  # GitHub-er nijer schedule bad: somoy moto chalu hoy na. cron-job.org ei workflow-ke chalay.
+  workflow_dispatch:          # "Run workflow" button + cron-job.org
+    inputs:
+      slot:
+        description: "Kon somoyer report (Bangladesh time). all = sob"
+        type: choice
+        default: all
+        options: ["all", "10:00", "10:30", "11:00", "13:30", "14:00", "14:30", "16:00", "17:00", "18:00", "19:00", "22:00"]
+
+permissions:
+  contents: read
+
+concurrency:
+  # message pathano run alada line-e, jate lomba hole-o report atke na jay
+  group: steadfast-${{ contains(fromJSON('["all","10:30","13:30"]'), inputs.slot) && 'msg' || 'report' }}
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      TZ: Asia/Dhaka
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install playwright requests
+      - run: python -m playwright install --with-deps chromium
+      - uses: actions/cache/restore@v4  # aj kake pathano hoyeche
+        with:
+          path: sent.json
+          key: wa-sent-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: wa-sent-
+      - run: xvfb-run -a python cloud_report.py
+        env:
+          # slot -> cloud_report.py-r PLAN-er key; all hole khali
+          SCHEDULE: ${{ fromJSON('{"10:00":"53 3 * * *","10:30":"23 4 * * *","11:00":"53 4 * * *","13:30":"23 7 * * *","14:00":"53 7 * * *","14:30":"23 8 * * *","16:00":"53 9 * * *","17:00":"53 10 * * *","18:00":"53 11 * * *","19:00":"53 12 * * *","22:00":"53 15 * * *"}')[inputs.slot] }}
+          STEADFAST_USER: ${{ secrets.STEADFAST_USER }}
+          STEADFAST_PASSWORD: ${{ secrets.STEADFAST_PASSWORD }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          WAPIO_SESSION_ID: ${{ secrets.WAPIO_SESSION_ID }}
+          WAPIO_API_KEY: ${{ secrets.WAPIO_API_KEY }}
+          WHATSAPP_COPY_NUMBERS: ${{ secrets.WHATSAPP_COPY_NUMBERS }}
+          WHATSAPP_GROUP_ID: ${{ secrets.WHATSAPP_GROUP_ID }}
+          WHATSAPP_LIVE: ${{ vars.WHATSAPP_LIVE }}
+      - uses: actions/cache/save@v4
+        if: always() && hashFiles('sent.json') != '' && contains(fromJSON('["all","10:30","13:30"]'), inputs.slot)
+        with:
+          path: sent.json
+          key: wa-sent-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Fail hole Telegram-e janano
+        if: failure()
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          curl -s "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=Steadfast bot-er ekta run fail koreche: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > /dev/null
