@@ -1,0 +1,68 @@
+name: Steadfast report
+
+on:
+  schedule:   # UTC. Kon somoy ki jabe: cloud_report.py-r PLAN dekhun
+    - cron: "53 3 * * *"
+    - cron: "23 4 * * *"
+    - cron: "53 4 * * *"
+    - cron: "23 7 * * *"
+    - cron: "53 7 * * *"
+    - cron: "23 8 * * *"
+    - cron: "53 9 * * *"
+    - cron: "53 10 * * *"
+    - cron: "53 11 * * *"
+    - cron: "53 12 * * *"
+    - cron: "53 15 * * *"
+  workflow_dispatch:          # "Run workflow" button
+
+permissions:
+  contents: read
+
+concurrency:
+  # message pathano run alada line-e, jate lomba hole-o report atke na jay
+  group: steadfast-${{ (github.event_name == 'workflow_dispatch' || github.event.schedule == '23 4 * * *' || github.event.schedule == '23 7 * * *') && 'msg' || 'report' }}
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      TZ: Asia/Dhaka
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install playwright requests
+      - run: python -m playwright install --with-deps chromium
+      - uses: actions/cache/restore@v4  # aj kake pathano hoyeche
+        with:
+          path: sent.json
+          key: wa-sent-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: wa-sent-
+      - run: xvfb-run -a python cloud_report.py
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          STEADFAST_USER: ${{ secrets.STEADFAST_USER }}
+          STEADFAST_PASSWORD: ${{ secrets.STEADFAST_PASSWORD }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          WAPIO_SESSION_ID: ${{ secrets.WAPIO_SESSION_ID }}
+          WAPIO_API_KEY: ${{ secrets.WAPIO_API_KEY }}
+          WHATSAPP_COPY_NUMBERS: ${{ secrets.WHATSAPP_COPY_NUMBERS }}
+          WHATSAPP_GROUP_ID: ${{ secrets.WHATSAPP_GROUP_ID }}
+          WHATSAPP_LIVE: ${{ vars.WHATSAPP_LIVE }}
+      - uses: actions/cache/save@v4
+        if: always() && hashFiles('sent.json') != '' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '23 4 * * *' || github.event.schedule == '23 7 * * *')
+        with:
+          path: sent.json
+          key: wa-sent-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Fail hole Telegram-e janano
+        if: failure()
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          curl -s "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=Steadfast bot-er ekta run fail koreche: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > /dev/null
