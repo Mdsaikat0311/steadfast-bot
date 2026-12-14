@@ -1,0 +1,56 @@
+name: Steadfast report
+
+on:
+  schedule:   # UTC. Kon somoy ki jabe: cloud_report.py-r PLAN dekhun
+    - cron: "0 4 * * *"
+    - cron: "0 5 * * *"
+    - cron: "0 8 * * *"
+    - cron: "30 8 * * *"
+    - cron: "0 10 * * *"
+    - cron: "0 11 * * *"
+    - cron: "0 12 * * *"
+    - cron: "0 13 * * *"
+    - cron: "0 16 * * *"
+  workflow_dispatch:          # "Run workflow" button
+
+permissions:
+  contents: read
+
+concurrency:
+  group: steadfast-report  # dui run eksathe na
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      TZ: Asia/Dhaka
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install playwright requests
+      - run: python -m playwright install --with-deps chromium
+      - uses: actions/cache/restore@v4  # aj kake pathano hoyeche
+        with:
+          path: sent.json
+          key: wa-sent-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: wa-sent-
+      - run: xvfb-run -a python cloud_report.py
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          STEADFAST_USER: ${{ secrets.STEADFAST_USER }}
+          STEADFAST_PASSWORD: ${{ secrets.STEADFAST_PASSWORD }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          WAPIO_SESSION_ID: ${{ secrets.WAPIO_SESSION_ID }}
+          WAPIO_API_KEY: ${{ secrets.WAPIO_API_KEY }}
+          WHATSAPP_COPY_NUMBERS: ${{ secrets.WHATSAPP_COPY_NUMBERS }}
+          WHATSAPP_GROUP_ID: ${{ secrets.WHATSAPP_GROUP_ID }}
+          WHATSAPP_LIVE: ${{ vars.WHATSAPP_LIVE }}
+      - uses: actions/cache/save@v4
+        if: always() && hashFiles('sent.json') != ''
+        with:
+          path: sent.json
+          key: wa-sent-${{ github.run_id }}-${{ github.run_attempt }}
